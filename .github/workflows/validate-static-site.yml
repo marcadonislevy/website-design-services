@@ -1,0 +1,60 @@
+name: Validate static site
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  static-site-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate HTML anchors and local assets
+        run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urlsplit, unquote
+          
+          class Site(HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.ids = set()
+                  self.anchors = []
+                  self.assets = []
+                  self.stylesheet = False
+                  self.title = False
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if 'id' in a:
+                      assert a['id'] not in self.ids, f"Duplicate id: {a['id']}"
+                      self.ids.add(a['id'])
+                  if tag == 'title':
+                      self.title = True
+                  if tag == 'a' and a.get('href', '').startswith('#'):
+                      self.anchors.append(unquote(a['href'][1:]))
+                  if tag == 'link' and 'stylesheet' in a.get('rel', '').split():
+                      self.stylesheet = True
+                      self.assets.append(a['href'])
+                  if tag in ('img', 'script') and a.get('src'):
+                      self.assets.append(a['src'])
+          
+          site = Site()
+          site.feed(Path('index.html').read_text(encoding='utf-8'))
+          site.close()
+          assert site.title, 'Missing document title'
+          assert site.stylesheet, 'Missing stylesheet'
+          for anchor in site.anchors:
+              assert not anchor or anchor in site.ids, f"Missing anchor: {anchor}"
+          for asset in site.assets:
+              url = urlsplit(asset)
+              if not url.scheme and not url.netloc:
+                  path = Path(unquote(url.path))
+                  assert not path.is_absolute() and '..' not in path.parts, f"Unsafe local asset path: {asset}"
+                  assert path.is_file() and path.stat().st_size > 0, f"Missing or empty asset: {asset}"
+          print('Static site title, anchors and local assets validated.')
+          PY
